@@ -1,0 +1,214 @@
+# FBC23 Week 3 Pt 1: Containerised Task API
+
+The Week 1–2 task tracker's back end, rebuilt as a containerised REST API with
+user accounts: **Python + FastAPI**, **PostgreSQL**, **Docker Compose**.
+The Week 1–2 project (Express + SQLite + Next.js) lives in `../fbc23-diag-lerato/`;
+this project keeps its layered structure and maps every idea across
+(see [docs/03-mapping-table.md](docs/03-mapping-table.md)).
+
+## Run it (only Docker needed)
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+On Windows PowerShell, use `Copy-Item .env.example .env` for the first command.
+
+When the log shows `Starting the API on port 8000...`:
+
+| What | Where |
+|---|---|
+| API base URL | http://localhost:8000 |
+| Interactive docs (Swagger UI) | http://localhost:8000/docs |
+| Health check | http://localhost:8000/api/health |
+
+On startup the container applies the database migrations and (with
+`SEED_ON_STARTUP=true`, the default in `.env.example`) creates two demo users:
+
+| Email | Password |
+|---|---|
+| `lerato@example.com` | value of `SEED_PASSWORD` in `.env` (`DemoPass123` by default) |
+| `thabo@example.com` | same |
+
+Before sharing the project, set your own `JWT_SECRET` in `.env`:
+`python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+
+## Endpoints
+
+| Method | Path | Auth | Success | Failures | FR |
+|---|---|---|---|---|---|
+| GET | `/api/health` | – | 200 | 503 DB unreachable | FR-9 |
+| POST | `/api/auth/register` | – | 201 user (no password) | 400, 409 | FR-1 |
+| POST | `/api/auth/login` | – | 200 `{access_token}` | 401 | FR-2 |
+| POST | `/api/tasks` | Bearer | 201 task + `Location` | 400, 401 | FR-3 |
+| GET | `/api/tasks?status=todo` | Bearer | 200 list (soonest due first) | 400, 401 | FR-4 |
+| GET | `/api/tasks/{id}` | Bearer | 200 | 401, 404 | FR-5 |
+| PATCH | `/api/tasks/{id}` | Bearer | 200 | 400, 401, 404, 409 | FR-6, FR-8 |
+| DELETE | `/api/tasks/{id}` | Bearer | 204 | 401, 404 | FR-7 |
+
+Task fields: `title` (1–100 chars, required), `description` (optional),
+`due_date` (`YYYY-MM-DD`, optional), `status` (`todo` | `in_progress` | `done`, default `todo`).
+A `done` task cannot go back to `todo` (409).
+
+Errors always look like:
+```json
+{ "success": false, "message": "Request validation failed.", "errors": { "title": "String should have at least 1 character" } }
+```
+
+### Quick try with curl
+
+```bash
+curl -s -X POST localhost:8000/api/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"lerato@example.com","password":"DemoPass123"}'
+# copy access_token, then:
+curl -s localhost:8000/api/tasks -H "Authorization: Bearer <token>"
+```
+
+## Tests
+
+**Service tests (pytest, with fakes: no database needed)**
+```bash
+docker compose exec api pytest -v
+```
+30 tests: `TaskService` (13), `AuthService` (9), edge validation (8).
+
+**Postman**: import `postman/task-api.postman_collection.json` and run the whole
+collection with the Collection Runner (in order). 31 requests: every endpoint's
+success case plus at least one failure case. Change the `baseUrl` collection
+variable if you changed `API_PORT`.
+
+## Useful commands
+
+| Task | Command |
+|---|---|
+| Logs (one line per request) | `docker compose logs -f api` |
+| Stop (keeps data) | `docker compose down` |
+| Stop and **delete the database** | `docker compose down -v` |
+| Prove migrations rebuild from empty | `docker compose down -v && docker compose up --build` |
+| Seed manually | `docker compose exec api python -m scripts.seed` |
+| SQL shell | `docker compose exec db psql -U taskapi taskapi` |
+| Show the migration SQL | `docker compose exec api alembic upgrade head --sql` |
+| Test FR-9 failure (503) | `docker compose stop db`, then `GET /api/health` |
+
+## Run Docker on Windows
+
+### 1. Start Docker Desktop
+
+Open Docker Desktop and wait until it is running.
+
+### 2. Open the project folder
+
+Open a PowerShell terminal in the project folder containing `docker-compose.yml`.
+
+```powershell
+cd "C:\Users\LERATO\Downloads\fbc23-diag-lerato-task-tracker\fbc23-week3-lerato"
+```
+
+### 3. Create the environment file
+
+If `.env` does not exist, create it from the example:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+### 4. Build and start the containers
+
+```powershell
+docker compose up --build
+```
+
+To run the containers in the background:
+
+```powershell
+docker compose up --build -d
+```
+
+Docker Compose builds the API image, starts the PostgreSQL and API containers, applies database migrations, and seeds demo data if enabled.
+
+### 5. Check the containers
+
+```powershell
+docker compose ps
+```
+
+### 6. Open the API
+
+- API base URL: http://localhost:8000
+- Swagger UI: http://localhost:8000/docs
+- Health check: http://localhost:8000/api/health
+
+### Useful Docker commands
+
+| Task | Command |
+|---|---|
+| View API logs | `docker compose logs -f api` |
+| View all logs | `docker compose logs -f` |
+| Stop containers | `docker compose down` |
+| Run tests | `docker compose exec api pytest -v` |
+| Start again | `docker compose up -d` |
+| Rebuild after code changes | `docker compose up --build -d` |
+| Stop and delete database data | `docker compose down -v` |
+
+**Note:** `docker compose down -v` deletes the database volume and stored data. Use it only when you want to reset the database.
+
+## Project structure
+
+```text
+fbc23-week3-lerato/
+├── docker-compose.yml          api + db services, pgdata volume, healthcheck
+├── .env.example                every setting, with safe placeholders (copy to .env)
+├── .gitattributes              keeps *.sh with LF endings for Linux containers
+├── api/
+│   ├── Dockerfile              image for the API
+│   ├── docker-entrypoint.sh    migrate → seed (optional) → uvicorn
+│   ├── requirements.txt        pinned dependencies
+│   ├── alembic.ini, alembic/   migrations (versions/0001_create_users_and_tasks.py)
+│   ├── app/
+│   │   ├── main.py             entry point: create_app() startup sequence
+│   │   ├── config.py           settings from environment variables
+│   │   ├── domain.py           TaskStatus enum
+│   │   ├── errors.py           domain errors (no HTTP knowledge)
+│   │   ├── api/
+│   │   │   ├── routes/         health.py, auth.py, tasks.py
+│   │   │   ├── dependencies.py Depends() wiring + get_current_user
+│   │   │   ├── error_handlers.py  errors → JSON + status codes
+│   │   │   └── middleware.py   request logging
+│   │   ├── schemas/            Pydantic request/response models (validation at the edge)
+│   │   ├── services/           business rules + interfaces (Protocols)
+│   │   ├── repositories/       the only code that queries the database
+│   │   ├── security/           Argon2 password hashing, JWT tokens
+│   │   └── db/                 engine/session, ORM models
+│   ├── scripts/seed.py         demo users and tasks
+│   └── tests/                  pytest + in-memory fakes
+├── postman/                    Postman collection
+└── docs/
+    ├── 01-plan-and-cut-list.md
+    ├── 02-architecture.md      how every component is connected (diagrams)
+    ├── 03-mapping-table.md     Express (Week 2) → FastAPI (Week 3)
+    ├── 04-requirements-traceability.md  FR/NFR → code → test
+    ├── 05-code-walkthrough.md  every file, in the order it runs, and how it connects
+    ├── decisions/              ADR-001 … ADR-007
+    └── ai-log.md
+```
+
+## Configuration
+
+All settings come from environment variables (`.env` → Compose → container).
+`.env` is git-ignored; `.env.example` is committed.
+
+| Variable | Purpose |
+|---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Database credentials; also used to build `DATABASE_URL` for the API |
+| `API_PORT` | Port on your machine (container always uses 8000) |
+| `JWT_SECRET` | Token signing key, ≥ 32 characters (startup fails otherwise) |
+| `JWT_ALGORITHM`, `JWT_EXPIRES_MINUTES` | Token settings (HS256, 60) |
+| `LOG_LEVEL` | `INFO` by default |
+| `SEED_ON_STARTUP`, `SEED_PASSWORD` | Demo data on startup and its password |
+
+## Troubleshooting
+
+- **Port 8000 already in use**: set `API_PORT=8001` in `.env` and use that port.
+- **`/bin/sh^M: bad interpreter`**: the entrypoint got Windows line endings; the Dockerfile strips them, so rebuild with `docker compose build --no-cache api`.
+- **Changed `POSTGRES_PASSWORD` and now auth fails**: PostgreSQL only reads it when the volume is first created. Run `docker compose down -v` to start fresh.

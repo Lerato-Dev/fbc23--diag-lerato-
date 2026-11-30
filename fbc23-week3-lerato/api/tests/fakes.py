@@ -1,0 +1,112 @@
+"""In-memory stand-ins for the database and the password hasher.
+
+They have the same methods as the real repositories (see app/services/interfaces.py),
+so the services cannot tell the difference. No PostgreSQL, no Docker, no network:
+the service tests run in milliseconds and test only the business rules.
+"""
+
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from typing import Any
+
+from app.domain import TaskStatus
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass
+class FakeUser:
+    id: int
+    email: str
+    password_hash: str
+    created_at: datetime = field(default_factory=_now)
+
+
+@dataclass
+class FakeTask:
+    id: int
+    user_id: int
+    title: str
+    description: str | None
+    due_date: date | None
+    status: TaskStatus
+    created_at: datetime = field(default_factory=_now)
+    updated_at: datetime = field(default_factory=_now)
+
+
+class FakeUserRepository:
+    def __init__(self) -> None:
+        self.users: dict[int, FakeUser] = {}
+        self._next_id = 1
+
+    def get_by_id(self, user_id: int) -> FakeUser | None:
+        return self.users.get(user_id)
+
+    def get_by_email(self, email: str) -> FakeUser | None:
+        return next((u for u in self.users.values() if u.email == email), None)
+
+    def create(self, *, email: str, password_hash: str) -> FakeUser:
+        user = FakeUser(id=self._next_id, email=email, password_hash=password_hash)
+        self.users[user.id] = user
+        self._next_id += 1
+        return user
+
+
+class FakeTaskRepository:
+    def __init__(self) -> None:
+        self.tasks: dict[int, FakeTask] = {}
+        self._next_id = 1
+
+    def list_for_user(self, user_id: int, status: TaskStatus | None = None) -> list[FakeTask]:
+        found = [
+            t for t in self.tasks.values()
+            if t.user_id == user_id and (status is None or t.status == status)
+        ]
+        # Same order as the SQL: due date ascending, no due date last, then id.
+        return sorted(found, key=lambda t: (t.due_date is None, t.due_date or date.min, t.id))
+
+    def get_for_user(self, task_id: int, user_id: int) -> FakeTask | None:
+        task = self.tasks.get(task_id)
+        return task if task is not None and task.user_id == user_id else None
+
+    def create(
+        self,
+        *,
+        user_id: int,
+        title: str,
+        description: str | None,
+        due_date: date | None,
+        status: TaskStatus,
+    ) -> FakeTask:
+        task = FakeTask(
+            id=self._next_id,
+            user_id=user_id,
+            title=title,
+            description=description,
+            due_date=due_date,
+            status=status,
+        )
+        self.tasks[task.id] = task
+        self._next_id += 1
+        return task
+
+    def update(self, task: FakeTask, changes: dict[str, Any]) -> FakeTask:
+        for name, value in changes.items():
+            setattr(task, name, value)
+        task.updated_at = _now()
+        return task
+
+    def delete(self, task: FakeTask) -> None:
+        del self.tasks[task.id]
+
+
+class FakePasswordHasher:
+    """Readable, deterministic 'hash' so the tests can check what was stored."""
+
+    def hash(self, password: str) -> str:
+        return f"hashed::{password}"
+
+    def verify(self, password_hash: str, password: str) -> bool:
+        return password_hash == f"hashed::{password}"
