@@ -1,14 +1,19 @@
 """/api/tasks endpoints (FR-3 to FR-7). Every route requires a valid token (CurrentUser)."""
 
-from collections.abc import Sequence
 from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Response, status
 
 from app.api.dependencies import CurrentUser, TaskServiceDep
-from app.domain import TaskStatus
+from app.domain import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, TaskStatus
 from app.schemas.common import ErrorResponse
-from app.schemas.task import TaskCreate, TaskResponse, TaskUpdate
+from app.schemas.task import (
+    TaskCreate,
+    TaskListResponse,
+    TaskResponse,
+    TaskSummaryResponse,
+    TaskUpdate,
+)
 
 router = APIRouter(
     prefix="/api/tasks",
@@ -32,14 +37,32 @@ def create_task(
     return task
 
 
-@router.get("", response_model=list[TaskResponse])
+@router.get("", response_model=TaskListResponse)
 def list_tasks(
     user: CurrentUser,
     service: TaskServiceDep,
     # An unknown value such as ?status=finished fails validation -> 400.
     status_filter: Annotated[TaskStatus | None, Query(alias="status")] = None,
-) -> Sequence[object]:
-    return service.list_tasks(user.id, status_filter)
+    # NR-1: checked here, at the boundary. limit=0, limit=51, offset=-1 or limit=abc
+    # fail validation, which handle_validation_error turns into 400 with a per-field message.
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict[str, object]:
+    page = service.list_tasks(user.id, status_filter, limit=limit, offset=offset)
+    return {"items": page.items, "total": page.total, "limit": limit, "offset": offset}
+
+
+# NR-3. Must stay ABOVE "/{task_id}": FastAPI matches routes in order, and
+# "/{task_id}" would otherwise catch "overdue" and reject it as a bad id (400).
+@router.get("/overdue", response_model=list[TaskResponse])
+def list_overdue_tasks(user: CurrentUser, service: TaskServiceDep) -> list[object]:
+    return list(service.list_overdue(user.id))
+
+
+# NR-4. Also above "/{task_id}", for the same reason as /overdue.
+@router.get("/summary", response_model=TaskSummaryResponse)
+def task_summary(user: CurrentUser, service: TaskServiceDep) -> object:
+    return service.summary(user.id)
 
 # GET /api/tasks/{task_id}  
 @router.get(
@@ -48,7 +71,7 @@ def list_tasks(
     responses={404: {"model": ErrorResponse, "description": "Task not found"}},
 )
 def get_task(task_id: TaskId, user: CurrentUser, service: TaskServiceDep) -> object:
-        # Raises NotFoundError (404) if the task doesn't exist OR belongs to another user.
+    # 404 both when the task doesn't exist and when it belongs to another user.
     return service.get_task(user.id, task_id)
 
 # PATCH /api/tasks/{task_id}  (FR-6: update a task; FR-8: a done task can't go back to todo)
@@ -63,7 +86,7 @@ def get_task(task_id: TaskId, user: CurrentUser, service: TaskServiceDep) -> obj
 def update_task(
     task_id: TaskId, data: TaskUpdate, user: CurrentUser, service: TaskServiceDep
 ) -> object:
-        # The service changes only the fields sent, and raises 409 for done -> todo.
+    # The service changes only the fields sent, and raises 409 for done -> todo.
     return service.update_task(user.id, task_id, data)
 
 

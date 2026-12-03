@@ -11,3 +11,4 @@ Short records of the choices made this week: the context, the decision, and what
 | [005](ADR-005-layers-and-di.md) | Routes → services → repositories, wired with FastAPI `Depends` and Protocols |
 | [006](ADR-006-error-contract.md) | One JSON error shape; validation errors are 400, not FastAPI's default 422 |
 | [007](ADR-007-testing-with-fakes.md) | Service tests with in-memory fakes; pytest shipped in the image |
+| [008](ADR-008-clock-and-today.md) | "Today" is the UTC date, read only in `app/clock.py` and passed into services as a dependency |

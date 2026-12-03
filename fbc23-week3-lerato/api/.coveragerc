@@ -1,0 +1,16 @@
+# Coverage settings, used whenever pytest runs with --cov (locally and in the Docker build).
+#
+# Measured: only the application code in app/.
+# Not measured, and why (the brief asks to record this):
+#   tests/            the tests themselves
+#   alembic/          database migrations (run by Alembic, not by the app)
+#   scripts/seed.py   demo-data script, not part of the running API
+# None of these are inside app/, so "source = app" leaves them out without a list.
+
+[run]
+source = app
+
+[report]
+# The brief's minimum: the run fails below 80% line coverage.
+fail_under = 80
+show_missing = True

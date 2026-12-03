@@ -5,36 +5,79 @@ so a user can only ever reach their own tasks. Another user's task is reported
 as "not found" rather than "forbidden", so its existence is not revealed.
 """
 
-from collections.abc import Sequence
+from collections import Counter
+from datetime import date
 
-from app.domain import TaskStatus
-from app.errors import InvalidStatusTransitionError, NotFoundError
+from app.domain import DEFAULT_PAGE_LIMIT, TaskStatus
+from app.errors import InvalidStatusTransitionError, NotFoundError, PastDueDateError
 from app.schemas.task import TaskCreate, TaskUpdate
-from app.services.interfaces import TaskRecord, TaskRepositoryProtocol
+from app.services.interfaces import TaskPage, TaskRecord, TaskRepositoryProtocol, TaskSummary
+
+
+def is_overdue(task: TaskRecord, today: date) -> bool:
+    """NR-3: the one definition of "overdue", shared by the overdue list and the summary (NR-4).
+
+    Strictly before today, so a task due today still has time. A task with no due
+    date can never be late, and a done task is finished, not late.
+    """
+    return task.due_date is not None and task.due_date < today and task.status != TaskStatus.DONE
 
 
 class TaskService:
-     # Connect the service to the task repository.
-    def __init__(self, tasks: TaskRepositoryProtocol) -> None:
+    def __init__(self, tasks: TaskRepositoryProtocol, today: date) -> None:
+        # "today" is passed in, never read from the clock here, so a test can fix
+        # it to any date and get the same result on every run (ADR-008).
         self.tasks = tasks
+        self.today = today
 
-    def list_tasks(self, user_id: int, status: TaskStatus | None = None) -> Sequence[TaskRecord]:
-        # Get the user's tasks, optionally filtered by status.
-        # Tasks are sorted by due date, with tasks without a due date last.
-       
-        return self.tasks.list_for_user(user_id, status)
+    def list_tasks(
+        self,
+        user_id: int,
+        status: TaskStatus | None = None,
+        limit: int = DEFAULT_PAGE_LIMIT,
+        offset: int = 0,
+    ) -> TaskPage:
+        # The repository sorts and cuts out the page, because the database does that far
+        # faster than Python once there are many tasks. limit and offset are already
+        # validated by the route (the system boundary), so they are trusted here.
+        items = self.tasks.list_for_user(user_id, status, limit=limit, offset=offset)
+        # Counted separately: the page holds at most `limit` tasks, but the client
+        # needs the full number to work out how many pages there are.
+        total = self.tasks.count_for_user(user_id, status)
+        return TaskPage(items=items, total=total)
+
+    def list_overdue(self, user_id: int) -> list[TaskRecord]:
+        overdue = [t for t in self.tasks.list_all_for_user(user_id) if is_overdue(t, self.today)]
+        # Most overdue first means the oldest due date first; id breaks ties so the
+        # order is the same on every request.
+        return sorted(overdue, key=lambda t: (t.due_date, t.id))
+
+    def summary(self, user_id: int) -> TaskSummary:
+        tasks = self.tasks.list_all_for_user(user_id)
+        # Counted from the same list in one pass, so the numbers cannot disagree:
+        # every task has exactly one status, so the three status counts always add
+        # up to the total. An empty list gives zeros, not an error (S-9).
+        statuses = Counter(t.status for t in tasks)
+        return TaskSummary(
+            todo=statuses[TaskStatus.TODO],
+            in_progress=statuses[TaskStatus.IN_PROGRESS],
+            done=statuses[TaskStatus.DONE],
+            # The same is_overdue() as the overdue list, so the two always agree.
+            overdue=sum(1 for t in tasks if is_overdue(t, self.today)),
+            total=len(tasks),
+        )
 
     def get_task(self, user_id: int, task_id: int) -> TaskRecord:
-         # Find a task that belongs to the signed-in user.
         task = self.tasks.get_for_user(task_id, user_id)
-        # Do not reveal whether a task belongs to another user.
+        # Missing and "belongs to someone else" give the same error, so a user cannot
+        # discover which task ids exist.
         if task is None:
             raise NotFoundError("Task not found.")
         return task
+#NR-2: a task that is already overdue can still have its title or status updated, so
 
     def create_task(self, user_id: int, data: TaskCreate) -> TaskRecord:
-        # Create a new task using the validated information.
-        # The task is saved under the signed-in user's account.
+        self._reject_past_due_date(data.due_date)
         return self.tasks.create(
             user_id=user_id,
             title=data.title,
@@ -44,23 +87,28 @@ class TaskService:
         )
 
     def update_task(self, user_id: int, task_id: int, data: TaskUpdate) -> TaskRecord:
-        # Check that the task exists and belongs to the user.
         task = self.get_task(user_id, task_id)
-        # exclude_unset: only the fields the client actually sent.
-        # Include only the fields the user provided.
-        # Any fields not sent will remain unchanged.
+        # exclude_unset keeps only the fields the client sent, so a field left out is
+        # not changed. Without it, every missing field would be overwritten with None.
         changes = data.model_dump(exclude_unset=True)
-          # A completed task cannot be moved back to todo.
         new_status = changes.get("status")
         if task.status == TaskStatus.DONE and new_status == TaskStatus.TODO:
             raise InvalidStatusTransitionError(
                 "A task that is done cannot be moved back to todo."
             )
-          # Save the changes if the update is allowed.
+        # NR-2: only check the due date if it is actually changing, so a task that is
+        # already overdue can still have its title or status updated.
+        if "due_date" in changes and changes["due_date"] != task.due_date:
+            self._reject_past_due_date(changes["due_date"])
         return self.tasks.update(task, changes)
 
+    def _reject_past_due_date(self, due_date: date | None) -> None:
+        # Strictly earlier than today: a task due today is still on time.
+        # No due date (None) is always allowed.
+        if due_date is not None and due_date < self.today:
+            raise PastDueDateError()
+
     def delete_task(self, user_id: int, task_id: int) -> None:
-          # Check that the task belongs to the signed-in user.
+        # get_task first, so deleting another user's task fails as "not found".
         task = self.get_task(user_id, task_id)
-         # Delete the task after the ownership check.
         self.tasks.delete(task)

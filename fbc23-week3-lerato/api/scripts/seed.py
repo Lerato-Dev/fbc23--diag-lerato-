@@ -15,6 +15,7 @@ import logging
 import os
 from datetime import date, timedelta
 
+from app.clock import utc_today
 from app.config import get_settings
 from app.db.session import create_db_engine, create_session_factory
 from app.domain import TaskStatus
@@ -71,9 +72,11 @@ def main() -> None:
             Argon2PasswordHasher(),
             JwtTokenService(settings.jwt_secret, settings.jwt_algorithm, settings.jwt_expires_minutes),
         )
-        tasks = TaskService(TaskRepository(session))
+        # The same "today" as the API (UTC), so a demo due date is never seen as past.
+        today = utc_today()
+        tasks = TaskService(TaskRepository(session), today)
 
-        for email, task_list in demo_data(date.today()).items():
+        for email, task_list in demo_data(today).items():
              # Skip this user if the account already exists.
             if users.get_by_email(email) is not None:
                 logger.info("Seed: %s already exists, skipping", email)

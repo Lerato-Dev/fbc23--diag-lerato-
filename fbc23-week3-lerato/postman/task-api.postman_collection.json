@@ -663,7 +663,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"title\": \"Write Week 3 docs\",\n  \"description\": \"Architecture, mapping table, ADRs\",\n  \"due_date\": \"2026-12-20\"\n}",
+              "raw": "{\n  \"title\": \"Write Week 3 docs\",\n  \"description\": \"Architecture, mapping table, ADRs\",\n  \"due_date\": \"2099-12-20\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -706,7 +706,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"title\": \"Prepare stand-up\",\n  \"due_date\": \"2026-12-01\",\n  \"status\": \"in_progress\"\n}",
+              "raw": "{\n  \"title\": \"Prepare stand-up\",\n  \"due_date\": \"2099-12-01\",\n  \"status\": \"in_progress\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -724,8 +724,8 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "const list = pm.response.json();",
-                  "pm.test(\"Returns a list\", () => pm.expect(list).to.be.an(\"array\").with.lengthOf(2));",
+                  "const list = pm.response.json().items;",
+                  "pm.test(\"Returns a page of 2\", () => { pm.expect(list).to.be.an(\"array\").with.lengthOf(2); pm.expect(pm.response.json().total).to.eql(2); });",
                   "pm.test(\"Soonest due date first\", () => pm.expect(list[0].due_date <= list[1].due_date).to.be.true);"
                 ]
               }
@@ -755,7 +755,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"Only todo tasks\", () => pm.response.json().forEach(t => pm.expect(t.status).to.eql(\"todo\")));"
+                  "pm.test(\"Only todo tasks\", () => pm.response.json().items.forEach(t => pm.expect(t.status).to.eql(\"todo\")));"
                 ]
               }
             }
@@ -825,7 +825,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"Other user's list is empty\", () => pm.expect(pm.response.json()).to.eql([]));"
+                  "pm.test(\"Other user's list is empty\", () => { pm.expect(pm.response.json().items).to.eql([]); pm.expect(pm.response.json().total).to.eql(0); });"
                 ]
               }
             }
@@ -852,6 +852,133 @@
                   "type": "string"
                 }
               ]
+            }
+          }
+        },
+        {
+          "name": "NR-3 Overdue - 200 list (not mistaken for a task id)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Returns a list\", () => pm.expect(pm.response.json()).to.be.an(\"array\"));",
+                  "pm.test(\"Nothing overdue: past due dates cannot be created\", () => pm.expect(pm.response.json()).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tasks/overdue",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tasks",
+                "overdue"
+              ]
+            }
+          }
+        },
+        {
+          "name": "NR-3 Overdue - 401 no token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tasks/overdue",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tasks",
+                "overdue"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "NR-4 Summary - 200 counts add up",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "pm.test(\"Has every count\", () => pm.expect(s).to.have.all.keys(\"todo\", \"in_progress\", \"done\", \"overdue\", \"total\"));",
+                  "pm.test(\"Statuses add up to the total\", () => pm.expect(s.todo + s.in_progress + s.done).to.eql(s.total));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tasks/summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tasks",
+                "summary"
+              ]
+            }
+          }
+        },
+        {
+          "name": "NR-4 Summary - 401 no token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tasks/summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tasks",
+                "summary"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
             }
           }
         },

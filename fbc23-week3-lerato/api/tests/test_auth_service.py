@@ -10,7 +10,7 @@ from tests.conftest import TEST_SECRET
 from tests.fakes import FakeUserRepository
 
 
-def register(auth: AuthService, email: str = "lerato@cloud.com", password: str = "secret123"):
+def register(auth: AuthService, email: str = "lerato@example.com", password: str = "secret123"):
     return auth.register(RegisterRequest(email=email, password=password))
 
 
@@ -34,7 +34,7 @@ def test_register_rejects_duplicate_email_ignoring_case(auth_service: AuthServic
 
 def test_login_returns_a_token_for_the_right_user(
     auth_service: AuthService, token_service: JwtTokenService
-) -> None:  # FR-2
+) -> None:  
     user = register(auth_service)
 
     token = auth_service.login(LoginRequest(email="lerato@example.com", password="secret123"))

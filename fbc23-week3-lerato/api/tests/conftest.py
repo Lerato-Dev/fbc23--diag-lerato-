@@ -1,5 +1,7 @@
 """Shared pytest fixtures. Each test gets fresh fakes, so tests never affect each other."""
 
+from datetime import date, timedelta
+
 import pytest
 
 from app.security.tokens import JwtTokenService
@@ -9,6 +11,12 @@ from tests.fakes import FakePasswordHasher, FakeTaskRepository, FakeUserReposito
 
 TEST_SECRET = "test-secret-that-is-at-least-32-characters-long"
 
+# A fixed "today" for every unit test, so dates like "yesterday" mean the same
+# thing whichever day the tests run (ADR-008).
+TODAY = date(2026, 12, 2)
+YESTERDAY = TODAY - timedelta(days=1)
+TOMORROW = TODAY + timedelta(days=1)
+
 
 @pytest.fixture
 def task_repo() -> FakeTaskRepository:
@@ -17,8 +25,8 @@ def task_repo() -> FakeTaskRepository:
 
 @pytest.fixture
 def task_service(task_repo: FakeTaskRepository) -> TaskService:
-    # The same constructor the API uses, with a fake passed in instead of TaskRepository.
-    return TaskService(task_repo)
+    # The same constructor the API uses, with a fake repository and a fixed date.
+    return TaskService(task_repo, today=TODAY)
 
 
 @pytest.fixture

@@ -59,13 +59,28 @@ class FakeTaskRepository:
         self.tasks: dict[int, FakeTask] = {}
         self._next_id = 1
 
-    def list_for_user(self, user_id: int, status: TaskStatus | None = None) -> list[FakeTask]:
-        found = [
+    def _matching(self, user_id: int, status: TaskStatus | None) -> list[FakeTask]:
+        return [
             t for t in self.tasks.values()
             if t.user_id == user_id and (status is None or t.status == status)
         ]
+
+    def list_for_user(
+        self, user_id: int, status: TaskStatus | None, *, limit: int, offset: int
+    ) -> list[FakeTask]:
         # Same order as the SQL: due date ascending, no due date last, then id.
-        return sorted(found, key=lambda t: (t.due_date is None, t.due_date or date.min, t.id))
+        ordered = sorted(
+            self._matching(user_id, status),
+            key=lambda t: (t.due_date is None, t.due_date or date.min, t.id),
+        )
+        # A slice behaves like SQL's OFFSET/LIMIT, including returning [] past the end.
+        return ordered[offset : offset + limit]
+
+    def count_for_user(self, user_id: int, status: TaskStatus | None) -> int:
+        return len(self._matching(user_id, status))
+
+    def list_all_for_user(self, user_id: int) -> list[FakeTask]:
+        return self._matching(user_id, None)
 
     def get_for_user(self, task_id: int, user_id: int) -> FakeTask | None:
         task = self.tasks.get(task_id)

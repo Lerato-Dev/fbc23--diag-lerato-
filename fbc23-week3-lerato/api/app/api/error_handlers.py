@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.errors import (
     AppError,
     AuthenticationError,
+    BadRequestError,
     ConflictError,
     DatabaseUnavailableError,
     NotFoundError,
@@ -26,6 +27,7 @@ logger = logging.getLogger("app.errors")
 
 # Checked in order; the first matching class wins.
 STATUS_BY_ERROR: list[tuple[type[AppError], int]] = [
+    (BadRequestError, status.HTTP_400_BAD_REQUEST),
     (AuthenticationError, status.HTTP_401_UNAUTHORIZED),
     (NotFoundError, status.HTTP_404_NOT_FOUND),
     (ConflictError, status.HTTP_409_CONFLICT),

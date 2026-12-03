@@ -67,16 +67,105 @@ curl -s localhost:8000/api/tasks -H "Authorization: Bearer <token>"
 
 ## Tests
 
+Two kinds of test (test plan: [docs/06-test-plan.md](docs/06-test-plan.md)):
+
+| Kind | Where | Uses | How many |
+|---|---|---|---|
+| **Unit tests** | `api/tests/test_*.py` | the services with in-memory fakes (`tests/fakes.py`) and a fixed "today" (`tests/conftest.py`). No database, no network; they run in under a second. | 47 |
+| **API tests** | `api/tests/api/` | the real app through FastAPI's `TestClient`, against a **real PostgreSQL** database built by the real migrations. They check routing, validation, status codes and the SQL. | 23 |
+
+Many unit tests and fewer API tests: unit tests are fast and point at the exact
+rule that broke; API tests are slower but are the only ones that run the real SQL.
+
+### Run the tests on your machine (without Docker)
+
+From the `api` folder, once:
+```bash
+python -m venv .venv
+.venv\Scripts\activate          # Windows   (macOS/Linux: source .venv/bin/activate)
+pip install -r requirements.txt
+```
+
+**Unit tests only** (no database needed):
+```bash
+pytest tests --ignore=tests/api -v
+```
+
+**Everything, with coverage.** The API tests need an empty PostgreSQL database that
+the tests may wipe. Point `TEST_DATABASE_URL` at it, for example a throwaway container:
+```bash
+docker run -d --name taskapi-testdb -e POSTGRES_PASSWORD=test -p 5433:5432 postgres:17-alpine
+set TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:5433/postgres   # Windows cmd
+# PowerShell: $env:TEST_DATABASE_URL="postgresql+psycopg://postgres:test@localhost:5433/postgres"
+# macOS/Linux: export TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:5433/postgres
+pytest --cov
+```
+Without `TEST_DATABASE_URL` the API tests are reported as **skipped** (with the
+reason), coverage falls below the minimum, and the run fails on purpose.
+
+### How the build runs the tests
+
+`api/Dockerfile` has two stages:
+1. **test**: installs a throwaway PostgreSQL inside the build, then runs
+   `pytest --cov`. One failing test, or coverage below 80%, **fails the build**.
+2. **runtime**: the image that serves the API. It copies a marker file that only
+   exists if stage 1 passed, so Docker cannot build it without running the tests.
+
+```bash
+docker compose build api        # or: docker build -t task-api ./api
+```
+To see it fail: break any test (or the code it covers), build again, and the
+build stops at stage 1 with the failing test in the output.
+
+### Reading the coverage report
+
+`pytest --cov` prints a table at the end of the run:
+```
+Name                              Stmts   Miss  Cover   Missing
+app\services\task_service.py         46      0   100%
+app\api\error_handlers.py            38      5    87%   59, 76-77, 86-87
+TOTAL                               527     48    91%
+```
+- **Stmts**: lines of code that can run. **Miss**: lines no test ran. **Cover**: the percentage.
+- **Missing**: the exact line numbers no test reached. Open the file at those lines to see what is untested.
+- The last line says whether the **80% minimum** (`fail_under` in `api/.coveragerc`) was met.
+
+**What is measured, and what is excluded** (`api/.coveragerc`): only the application
+code in `app/` is measured. Excluded: `tests/` (the tests themselves), `alembic/`
+(database migrations) and `scripts/seed.py` (demo data, not part of the running API).
+
+### Week 3: run the tests inside the running container
+
 **Service tests (pytest, with fakes: no database needed)**
 ```bash
 docker compose exec api pytest -v
 ```
-30 tests: `TaskService` (13), `AuthService` (9), edge validation (8).
+Week 3 had 30 tests: `TaskService` (13), `AuthService` (9), edge validation (8). They
+all still pass, alongside the Week 4.2 tests. Inside the running container the API
+tests report as skipped, because `TEST_DATABASE_URL` is not set there.
 
 **Postman**: import `postman/task-api.postman_collection.json` and run the whole
-collection with the Collection Runner (in order). 31 requests: every endpoint's
-success case plus at least one failure case. Change the `baseUrl` collection
-variable if you changed `API_PORT`.
+collection with the Collection Runner (in order). 31 requests from Week 3: every
+endpoint's success case plus at least one failure case, and 4 more for Week 4.2's
+`/overdue` and `/summary` (35 in total). Change the `baseUrl` collection variable if
+you changed `API_PORT`.
+
+**Swagger UI**: `/docs`, for trying endpoints by hand.
+
+### Break it on purpose
+
+Each row: I broke the code in one small way, ran the tests, checked that the
+expected test failed, then put the code back.
+
+| What I broke | Test that failed | What I learned |
+|---|---|---|
+| NR-2 rule in `TaskService._reject_past_due_date`: `due_date < self.today` changed to `<=` | `test_create_task_due_today_is_accepted` | The "due today" boundary test is what protects `<` vs `<=`. Without it, a task due today would be wrongly rejected and no other test would notice. |
+| Removed the `_reject_past_due_date` call from `TaskService.update_task` | `test_update_due_date_to_yesterday_is_rejected` | Testing only create is not enough: the same rule must be tested on every path that can set a due date. |
+| NR-1: `TaskService.list_tasks` counted with `count_for_user(user_id, None)`, dropping the status filter | `test_total_counts_only_tasks_matching_the_status_filter` | Without the filter + pagination test, `total` would quietly count every task and the client would show too many pages. The other pagination tests use no filter, so none of them noticed. |
+| NR-3: in `is_overdue`, `task.due_date < today` changed to `<=` | `test_a_task_due_today_is_not_overdue` | Only a test sitting exactly on the boundary (due **today**) can tell `<` from `<=`. Yesterday and tomorrow give the same answer either way. |
+| NR-3: removed `and task.status != TaskStatus.DONE` from `is_overdue` | `test_only_unfinished_tasks_with_a_past_due_date_are_overdue` | S-7 includes a done task due yesterday on purpose; without it, finished work would be reported as late. |
+| NR-4: copy-paste bug in `TaskService.summary`: `in_progress=statuses[TaskStatus.TODO]` | `test_counts_are_correct_and_the_statuses_add_up_to_the_total`, `test_summary_counts_only_the_signed_in_users_tasks` | S-10 uses a different count for each status (2, 1, 3). If every count were 1, this bug would have passed. |
+| NR-4: counted overdue with its own rule (`due_date < today`) instead of `is_overdue()` | `test_counts_are_correct_and_the_statuses_add_up_to_the_total`, `test_overdue_count_agrees_with_the_overdue_list` | Two copies of one rule drift apart. The agreement test fails the moment the summary and the overdue list disagree. |
 
 ## Useful commands
 

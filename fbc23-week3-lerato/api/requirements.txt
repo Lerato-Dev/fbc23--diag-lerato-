@@ -13,3 +13,7 @@ argon2-cffi==25.1.0
 # Included in the image so the tests run with nothing but Docker installed:
 #   docker compose exec api pytest
 pytest==9.2.0
+# Week 4.2: coverage report + 80% minimum, and FastAPI's TestClient for the API tests
+# (Starlette's test client needs httpx2; the older httpx still works but is deprecated).
+pytest-cov==7.1.0
+httpx2==2.17.0

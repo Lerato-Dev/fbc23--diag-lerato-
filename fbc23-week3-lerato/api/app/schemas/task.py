@@ -7,20 +7,23 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator, 
 
 from app.domain import TaskStatus
 
-# Whitespace is trimmed first, so "   " counts as empty and is rejected.
-# Create reusable rules for task titles and descriptions.
-# strip_whitespace removes spaces at the beginning and end.
-# A title must have 1-100 characters.
-# A description can have up to 1000 characters.
-Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
-Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
+MAX_TITLE_LENGTH = 100
+MAX_DESCRIPTION_LENGTH = 1000
+
+# Whitespace is trimmed before the length check, so a title of "   " counts as
+# empty and is rejected instead of being saved as a blank task.
+Title = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TITLE_LENGTH)
+]
+Description = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=MAX_DESCRIPTION_LENGTH)
+]
 
 
 class TaskCreate(BaseModel):
     """FR-3: title required (1-100 chars); description and due date optional; status defaults to todo."""
-    # Checks the information sent when creating a task.
-    # Title is required, while description and due date are optional.
-    # Status defaults to todo if the user does not provide one.
+
+    # extra="forbid": an unknown field (a typo such as "titel") is a 400, not silently ignored.
     model_config = ConfigDict(extra="forbid")
 
     title: Title
@@ -31,8 +34,7 @@ class TaskCreate(BaseModel):
 
 class TaskUpdate(BaseModel):
     """FR-6: partial update. Only the fields that are sent are changed."""
-    # Allows a user to update only the fields they provide.
-    # All fields are optional, but title and status cannot be null.
+
     model_config = ConfigDict(extra="forbid")
 
     title: Title | None = None
@@ -51,16 +53,17 @@ class TaskUpdate(BaseModel):
 
     @model_validator(mode="after")
     def at_least_one_field(self) -> Self:
-        # Check that the user provided at least one field to update.
-        # An empty request body would not change anything.
+        # An empty body would change nothing, so it is more likely a client bug than
+        # a real request; rejecting it makes the mistake visible.
         if not self.model_fields_set:
             raise ValueError("Provide at least one field to update.")
         return self
 
 
 class TaskResponse(BaseModel):
-        # Defines the task information returned by the API.
-    # It reads the values from a task object and includes its timestamps.
+    """What the API returns for a task. user_id is left out on purpose: the client already knows who it is."""
+
+    # from_attributes: build the response straight from a database row (task.title, ...).
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -70,3 +73,25 @@ class TaskResponse(BaseModel):
     status: TaskStatus
     created_at: datetime
     updated_at: datetime
+
+
+class TaskListResponse(BaseModel):
+    """NR-1: one page of tasks. total is every matching task, so the client can work out the page count."""
+
+    items: list[TaskResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class TaskSummaryResponse(BaseModel):
+    """NR-4: todo + in_progress + done == total. overdue is extra: those tasks are also todo or in_progress."""
+
+    # from_attributes: built straight from the service's TaskSummary dataclass.
+    model_config = ConfigDict(from_attributes=True)
+
+    todo: int
+    in_progress: int
+    done: int
+    overdue: int
+    total: int

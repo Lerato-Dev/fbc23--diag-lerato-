@@ -26,6 +26,17 @@ class InvalidCredentialsError(AuthenticationError):
         super().__init__("Invalid email or password.")
 
 
+class BadRequestError(AppError):
+    """The request is well-formed but breaks a business rule. Becomes 400."""
+
+
+class PastDueDateError(BadRequestError):
+    """NR-2: a due date cannot be earlier than today."""
+
+    def __init__(self) -> None:
+        super().__init__("Due date cannot be in the past.")
+
+
 class NotFoundError(AppError):
     """The resource does not exist, or belongs to another user. Becomes 404."""
 
