@@ -4,11 +4,11 @@ Unit tests (tests/test_*.py) check the business rules with fakes. These tests ch
 what the fakes cannot: routing, request validation, status codes, the error
 handlers and the real SQL.
 
-They need TEST_DATABASE_URL pointing at an empty PostgreSQL database that the
-tests may wipe. The Docker build sets it (see the Dockerfile); on your own machine
-see the README. Without it, every API test is reported as skipped, and the
-coverage minimum then fails the run, so the API tests can never be left out of
-the build unnoticed.
+They need an empty PostgreSQL database that the tests may wipe: TEST_DATABASE_URL
+if it is set (the Docker build sets it, see the Dockerfile), otherwise the local
+test container from the README if it is running. With neither, every API test is
+reported as skipped, and the coverage minimum then fails the run, so the API tests
+can never be left out of the build unnoticed.
 """
 
 import os
@@ -20,6 +20,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.exc import OperationalError
 
 from app.api.dependencies import get_today
 from app.config import Settings
@@ -35,12 +36,38 @@ class Clock:
         self.today: date = TODAY
 
 
+# The throwaway test container from the README (taskapi-testdb on port 5433).
+LOCAL_TEST_DATABASE_URL = "postgresql+psycopg://postgres:test@localhost:5433/postgres"
+# Seconds to wait for it; a stopped container refuses at once, so this rarely matters.
+CONNECT_TIMEOUT_SECONDS = 2
+
+
+def _is_reachable(url: str) -> bool:
+    probe = create_engine(url, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS})
+    try:
+        with probe.connect():
+            return True
+    except OperationalError:
+        return False
+    finally:
+        probe.dispose()
+
+
 @pytest.fixture(scope="session")
 def database_url() -> str:
+    # TEST_DATABASE_URL wins when it is set (the Docker build sets it).
     url = os.environ.get("TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("API tests need TEST_DATABASE_URL (a real PostgreSQL database); see README")
-    return url
+    if url:
+        return url
+    # On a developer machine the variable was often forgotten in a new terminal, so the
+    # API tests skipped and coverage failed. The local test container is used instead,
+    # but only if it answers: with no database the tests still skip, and the coverage
+    # minimum still fails the run, so leaving them out never goes unnoticed.
+    if _is_reachable(LOCAL_TEST_DATABASE_URL):
+        return LOCAL_TEST_DATABASE_URL
+    pytest.skip(
+        "API tests need a real PostgreSQL: start taskapi-testdb or set TEST_DATABASE_URL; see README"
+    )
 
 
 @pytest.fixture(scope="session")

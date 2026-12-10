@@ -12,3 +12,4 @@ Short records of the choices made this week: the context, the decision, and what
 | [006](ADR-006-error-contract.md) | One JSON error shape; validation errors are 400, not FastAPI's default 422 |
 | [007](ADR-007-testing-with-fakes.md) | Service tests with in-memory fakes; pytest shipped in the image |
 | [008](ADR-008-clock-and-today.md) | "Today" is the UTC date, read only in `app/clock.py` and passed into services as a dependency |
+| [009](ADR-009-cursor-pagination.md) | `GET /api/tasks` pages with a cursor (last task's due date + id) instead of `offset`; `total` kept |

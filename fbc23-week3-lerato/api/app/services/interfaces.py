@@ -37,11 +37,27 @@ class UserRepositoryProtocol(Protocol):
 
 
 @dataclass(frozen=True)
+class TaskCursor:
+    """NR-1 (ADR-009): where a page stopped, as the sort values of its last task.
+
+    The next page starts right after this task. Both values are needed: many tasks
+    can share a due date (or have none), and id is what makes each position unique.
+    """
+
+    due_date: date | None
+    id: int
+
+
+@dataclass(frozen=True)
 class TaskPage:
-    """NR-1: one page of tasks, plus how many tasks match in total (for working out page count)."""
+    """NR-1: one page of tasks, how many tasks match in total, and where the next page starts.
+
+    next_cursor is None on the last page, which is how the client knows to stop.
+    """
 
     items: Sequence[TaskRecord]
     total: int
+    next_cursor: TaskCursor | None
 
 
 @dataclass(frozen=True)
@@ -65,10 +81,11 @@ class TaskRepositoryProtocol(Protocol):
     Every method takes user_id, so no caller can reach another user's tasks by accident.
     """
 
-    # NR-1: one page, sorted soonest due date first. limit and offset are keyword-only
-    # so two plain ints cannot be passed in the wrong order.
+    # NR-1: up to `limit` tasks sorted soonest due date first, starting after the task
+    # `after` points to (from the first task when it is None). Keyword-only, so the
+    # page size cannot be passed where the cursor was meant.
     def list_for_user(
-        self, user_id: int, status: TaskStatus | None, *, limit: int, offset: int
+        self, user_id: int, status: TaskStatus | None, *, limit: int, after: TaskCursor | None
     ) -> Sequence[TaskRecord]: ...
 
     # NR-1: how many tasks match the same filter as list_for_user, ignoring the page,

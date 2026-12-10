@@ -8,11 +8,12 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Task
 from app.domain import TaskStatus
+from app.services.interfaces import TaskCursor
 
 
 def _filters(user_id: int, status: TaskStatus | None) -> list[ColumnElement[bool]]:
@@ -24,23 +25,41 @@ def _filters(user_id: int, status: TaskStatus | None) -> list[ColumnElement[bool
     return conditions
 
 
+def _comes_after(cursor: TaskCursor) -> ColumnElement[bool]:
+    # NR-1 (ADR-009): "sorts after the cursor task" in ORDER BY due_date NULLS LAST, id.
+    # Two cases, because any comparison with NULL (due_date > NULL) is never true.
+    if cursor.due_date is None:
+        # The cursor is already among the undated tasks at the end: only those with
+        # a bigger id are left.
+        return and_(Task.due_date.is_(None), Task.id > cursor.id)
+    # Due later; or due the same day with a bigger id; or undated, as those come last.
+    return or_(
+        Task.due_date > cursor.due_date,
+        and_(Task.due_date == cursor.due_date, Task.id > cursor.id),
+        Task.due_date.is_(None),
+    )
+
+
 class TaskRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
     def list_for_user(
-        self, user_id: int, status: TaskStatus | None, *, limit: int, offset: int
+        self, user_id: int, status: TaskStatus | None, *, limit: int, after: TaskCursor | None
     ) -> Sequence[Task]:
         # SELECT * FROM tasks WHERE user_id = :user_id [AND status = :status]
-        # ORDER BY due_date ASC NULLS LAST, id ASC LIMIT :limit OFFSET :offset
-        # id is the tie-breaker: without it, tasks with the same due date could swap
-        # places between requests and a task could appear on two pages.
+        #   [AND <comes after the cursor>]
+        # ORDER BY due_date ASC NULLS LAST, id ASC LIMIT :limit
+        # id is the tie-breaker: it gives every task one fixed position, which is what
+        # lets a cursor say exactly where the last page stopped.
+        conditions = _filters(user_id, status)
+        if after is not None:
+            conditions.append(_comes_after(after))
         stmt = (
             select(Task)
-            .where(*_filters(user_id, status))
+            .where(*conditions)
             .order_by(Task.due_date.asc().nulls_last(), Task.id.asc())
             .limit(limit)
-            .offset(offset)
         )
         return list(self.session.scalars(stmt))
 

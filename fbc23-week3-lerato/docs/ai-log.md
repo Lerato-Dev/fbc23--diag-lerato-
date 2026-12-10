@@ -30,6 +30,27 @@ Express structure; drafting the architecture, mapping table and decision records
 
 ---
 
+## 2026-12-09 (Wed), cursor pagination after the review
+
+**Used AI (Claude Code) for:** explaining how my offset pagination works line by line
+and how cursor pagination differs; a comparison document; then converting
+`GET /api/tasks` from `offset` to a cursor, tests first (ADR-009).
+
+**Accepted:**
+- Cursor = last task's `due_date` + `id`, base64 JSON, decoded at the route so a bad one is a 400 in our usual error shape.
+- Two SQL conditions for "comes after the cursor", because `due_date > NULL` is never true.
+- Fetching `limit + 1` rows to know whether another page exists.
+
+**Changed / rejected:**
+- Kept `total` instead of dropping it: other API tests and the test plan rely on it.
+- Rejected signing the cursor: every query still filters by `user_id`, so an edited cursor reaches nothing new.
+- Rejected a "previous page" cursor: no requirement asks for it (YAGNI).
+
+**Still to do myself:** walk through `_comes_after` in `task_repository.py` and the
+O-11 tests until I can explain the NULL case without notes.
+
+---
+
 ## YYYY-MM-DD
 
 **Used AI for:**

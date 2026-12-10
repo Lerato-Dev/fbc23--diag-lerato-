@@ -11,7 +11,13 @@ from datetime import date
 from app.domain import DEFAULT_PAGE_LIMIT, TaskStatus
 from app.errors import InvalidStatusTransitionError, NotFoundError, PastDueDateError
 from app.schemas.task import TaskCreate, TaskUpdate
-from app.services.interfaces import TaskPage, TaskRecord, TaskRepositoryProtocol, TaskSummary
+from app.services.interfaces import (
+    TaskCursor,
+    TaskPage,
+    TaskRecord,
+    TaskRepositoryProtocol,
+    TaskSummary,
+)
 
 
 def is_overdue(task: TaskRecord, today: date) -> bool:
@@ -35,16 +41,29 @@ class TaskService:
         user_id: int,
         status: TaskStatus | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
-        offset: int = 0,
+        after: TaskCursor | None = None,
     ) -> TaskPage:
         # The repository sorts and cuts out the page, because the database does that far
-        # faster than Python once there are many tasks. limit and offset are already
+        # faster than Python once there are many tasks. limit and the cursor are already
         # validated by the route (the system boundary), so they are trusted here.
-        items = self.tasks.list_for_user(user_id, status, limit=limit, offset=offset)
+        # One task more than the page is asked for: if it comes back, another page
+        # exists. Without it a full last page looks like a middle one, and the client
+        # would be sent to an empty page....
+        rows = list(self.tasks.list_for_user(user_id, status, limit=limit + 1, after=after))
+        # keeps only the limit tasks ,ask extra tast came back,next cursor is null or no extra task
+        items = rows[:limit]
         # Counted separately: the page holds at most `limit` tasks, but the client
-        # needs the full number to work out how many pages there are.
+        # needs the full number to show how many tasks there are.
         total = self.tasks.count_for_user(user_id, status)
-        return TaskPage(items=items, total=total)
+        return TaskPage(items=items, total=total, next_cursor=self._next_cursor(rows, limit))
+
+    @staticmethod
+    def _next_cursor(rows: list[TaskRecord], limit: int) -> TaskCursor | None:
+        if len(rows) <= limit:
+            return None
+        last_shown = rows[limit - 1]
+        
+        return TaskCursor(due_date=last_shown.due_date, id=last_shown.id)
 
     def list_overdue(self, user_id: int) -> list[TaskRecord]:
         overdue = [t for t in self.tasks.list_all_for_user(user_id) if is_overdue(t, self.today)]
@@ -74,7 +93,7 @@ class TaskService:
         if task is None:
             raise NotFoundError("Task not found.")
         return task
-#NR-2: a task that is already overdue can still have its title or status updated, so
+#NR-2..: a task that is already overdue can still have its title or status updated, so
 
     def create_task(self, user_id: int, data: TaskCreate) -> TaskRecord:
         self._reject_past_due_date(data.due_date)
@@ -96,15 +115,20 @@ class TaskService:
             raise InvalidStatusTransitionError(
                 "A task that is done cannot be moved back to todo."
             )
-        # NR-2: only check the due date if it is actually changing, so a task that is
+        # NR-2..: only check the due date if it is actually changing, so a task that is
         # already overdue can still have its title or status updated.
         if "due_date" in changes and changes["due_date"] != task.due_date:
             self._reject_past_due_date(changes["due_date"])
         return self.tasks.update(task, changes)
 
     def _reject_past_due_date(self, due_date: date | None) -> None:
-        # Strictly earlier than today: a task due today is still on time.
-        # No due date (None) is always allowed.
+        # NR-2: the "no past due dates" rule, in two checks:
+        #   1. "due_date is not None": a task with no due date is always allowed, so
+        #      there is nothing to check. (Comparing None with a date would also crash.)
+        #   2. "due_date < self.today": strictly earlier than today. "<", not "<=", so a
+        #      task due today is still on time (tested by S-5).
+        # self.today comes from the injected clock (ADR-008), so tests can fix the date.
+        # Example: today is 9 Dec. Due 8 Dec -> rejected (400). Due 9 Dec -> allowed.
         if due_date is not None and due_date < self.today:
             raise PastDueDateError()
 

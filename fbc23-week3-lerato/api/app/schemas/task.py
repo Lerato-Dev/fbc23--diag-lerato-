@@ -76,12 +76,16 @@ class TaskResponse(BaseModel):
 
 
 class TaskListResponse(BaseModel):
-    """NR-1: one page of tasks. total is every matching task, so the client can work out the page count."""
+    """NR-1: one page of tasks (ADR-009).
+
+    total is every matching task. next_cursor goes into ?cursor= to get the next page;
+    it is null on the last page.
+    """
 
     items: list[TaskResponse]
     total: int
     limit: int
-    offset: int
+    next_cursor: str | None
 
 
 class TaskSummaryResponse(BaseModel):

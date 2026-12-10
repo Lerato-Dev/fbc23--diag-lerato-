@@ -2,10 +2,11 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 
+from app.api.cursor import encode_cursor, get_after_cursor
 from app.api.dependencies import CurrentUser, TaskServiceDep
-from app.domain import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, TaskStatus
+from app.domain import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, MAX_TASK_ID, TaskStatus
 from app.schemas.common import ErrorResponse
 from app.schemas.task import (
     TaskCreate,
@@ -14,6 +15,7 @@ from app.schemas.task import (
     TaskSummaryResponse,
     TaskUpdate,
 )
+from app.services.interfaces import TaskCursor
 
 router = APIRouter(
     prefix="/api/tasks",
@@ -25,7 +27,7 @@ router = APIRouter(
 )
 
 # ge/le keep the id inside PostgreSQL's INTEGER range, so a huge id is a 400, not a database error.
-TaskId = Annotated[int, Path(ge=1, le=2_147_483_647)]
+TaskId = Annotated[int, Path(ge=1, le=MAX_TASK_ID)]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=TaskResponse)
@@ -43,13 +45,19 @@ def list_tasks(
     service: TaskServiceDep,
     # An unknown value such as ?status=finished fails validation -> 400.
     status_filter: Annotated[TaskStatus | None, Query(alias="status")] = None,
-    # NR-1: checked here, at the boundary. limit=0, limit=51, offset=-1 or limit=abc
-    # fail validation, which handle_validation_error turns into 400 with a per-field message.
+    # NR-1: checked here, at the boundary. limit=0, limit=51, limit=abc or a broken
+    # cursor fail validation, which handle_validation_error turns into 400 with a
+    # per-field message.
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    after: Annotated[TaskCursor | None, Depends(get_after_cursor)] = None,
 ) -> dict[str, object]:
-    page = service.list_tasks(user.id, status_filter, limit=limit, offset=offset)
-    return {"items": page.items, "total": page.total, "limit": limit, "offset": offset}
+    page = service.list_tasks(user.id, status_filter, limit=limit, after=after)
+    return {
+        "items": page.items,
+        "total": page.total,
+        "limit": limit,
+        "next_cursor": encode_cursor(page.next_cursor),
+    }
 
 
 # NR-3. Must stay ABOVE "/{task_id}": FastAPI matches routes in order, and

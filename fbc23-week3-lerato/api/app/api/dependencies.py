@@ -78,7 +78,7 @@ def get_auth_service(
     return AuthService(users, hasher, tokens)
 
 
-# A dependency of its own so API tests can replace it with a fixed date
+# NR#: A dependency of its own so API tests can replace it with a fixed date
 # through app.dependency_overrides[get_today] (ADR-008).
 def get_today() -> date:
     return utc_today()

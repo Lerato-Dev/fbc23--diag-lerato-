@@ -10,10 +10,16 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from app.domain import TaskStatus
+from app.services.interfaces import TaskCursor
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _sort_key(task: "FakeTask | TaskCursor") -> tuple[bool, date, int]:
+    # Same order as the SQL: due date ascending, no due date last, then id.
+    return (task.due_date is None, task.due_date or date.min, task.id)
 
 
 @dataclass
@@ -66,15 +72,15 @@ class FakeTaskRepository:
         ]
 
     def list_for_user(
-        self, user_id: int, status: TaskStatus | None, *, limit: int, offset: int
+        self, user_id: int, status: TaskStatus | None, *, limit: int, after: TaskCursor | None
     ) -> list[FakeTask]:
-        # Same order as the SQL: due date ascending, no due date last, then id.
-        ordered = sorted(
-            self._matching(user_id, status),
-            key=lambda t: (t.due_date is None, t.due_date or date.min, t.id),
-        )
-        # A slice behaves like SQL's OFFSET/LIMIT, including returning [] past the end.
-        return ordered[offset : offset + limit]
+        ordered = sorted(self._matching(user_id, status), key=_sort_key)
+        if after is not None:
+            # Python compares tuples item by item, which is exactly "sorts after the
+            # cursor". The real SQL needs more care with NULL; the API tests cover it.
+            start = _sort_key(after)
+            ordered = [t for t in ordered if _sort_key(t) > start]
+        return ordered[:limit]
 
     def count_for_user(self, user_id: int, status: TaskStatus | None) -> int:
         return len(self._matching(user_id, status))

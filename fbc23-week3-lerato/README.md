@@ -42,7 +42,7 @@ Before sharing the project, set your own `JWT_SECRET` in `.env`:
 | POST | `/api/auth/register` | – | 201 user (no password) | 400, 409 | FR-1 |
 | POST | `/api/auth/login` | – | 200 `{access_token}` | 401 | FR-2 |
 | POST | `/api/tasks` | Bearer | 201 task + `Location` | 400, 401 | FR-3 |
-| GET | `/api/tasks?status=todo` | Bearer | 200 list (soonest due first) | 400, 401 | FR-4 |
+| GET | `/api/tasks?status=todo&limit=10&cursor=...` | Bearer | 200 one page (soonest due first) | 400, 401 | FR-4, NR-1 |
 | GET | `/api/tasks/{id}` | Bearer | 200 | 401, 404 | FR-5 |
 | PATCH | `/api/tasks/{id}` | Bearer | 200 | 400, 401, 404, 409 | FR-6, FR-8 |
 | DELETE | `/api/tasks/{id}` | Bearer | 204 | 401, 404 | FR-7 |
@@ -50,6 +50,11 @@ Before sharing the project, set your own `JWT_SECRET` in `.env`:
 Task fields: `title` (1–100 chars, required), `description` (optional),
 `due_date` (`YYYY-MM-DD`, optional), `status` (`todo` | `in_progress` | `done`, default `todo`).
 A `done` task cannot go back to `todo` (409).
+
+The task list comes one page at a time (NR-1, [ADR-009](docs/decisions/ADR-009-cursor-pagination.md)):
+`{ "items": [...], "total": 7, "limit": 3, "next_cursor": "eyJkIjo..." }`. To get the next page,
+send the same request with `&cursor=<next_cursor>`. `next_cursor` is `null` on the last page.
+`limit` is 1–50 (default 10); a bad `limit` or `cursor` is a 400.
 
 Errors always look like:
 ```json
@@ -71,8 +76,8 @@ Two kinds of test (test plan: [docs/06-test-plan.md](docs/06-test-plan.md)):
 
 | Kind | Where | Uses | How many |
 |---|---|---|---|
-| **Unit tests** | `api/tests/test_*.py` | the services with in-memory fakes (`tests/fakes.py`) and a fixed "today" (`tests/conftest.py`). No database, no network; they run in under a second. | 47 |
-| **API tests** | `api/tests/api/` | the real app through FastAPI's `TestClient`, against a **real PostgreSQL** database built by the real migrations. They check routing, validation, status codes and the SQL. | 23 |
+| **Unit tests** | `api/tests/test_*.py` | the services with in-memory fakes (`tests/fakes.py`) and a fixed "today" (`tests/conftest.py`). No database, no network; they run in under a second. | 63 |
+| **API tests** | `api/tests/api/` | the real app through FastAPI's `TestClient`, against a **real PostgreSQL** database built by the real migrations. They check routing, validation, status codes and the SQL. | 27 |
 
 Many unit tests and fewer API tests: unit tests are fast and point at the exact
 rule that broke; API tests are slower but are the only ones that run the real SQL.
@@ -100,8 +105,17 @@ set TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:5433/postgres
 # macOS/Linux: export TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:5433/postgres
 pytest --cov
 ```
-Without `TEST_DATABASE_URL` the API tests are reported as **skipped** (with the
-reason), coverage falls below the minimum, and the run fails on purpose.
+If `TEST_DATABASE_URL` is not set, the tests use that container when it is running, so
+setting the variable is optional on your own machine. With no database at all, the API
+tests are reported as **skipped** (with the reason), coverage falls below the minimum,
+and the run fails on purpose.
+
+**Shortcut on Windows.** After the `docker run` above has been done once, one command
+from `api` sets `TEST_DATABASE_URL`, starts the test database if it is stopped, and runs
+everything with coverage:
+```powershell
+.\scripts\test.ps1                      # extra pytest options can follow, e.g. --cov-report=html
+```
 
 ### How the build runs the tests
 
@@ -301,3 +315,107 @@ All settings come from environment variables (`.env` → Compose → container).
 - **Port 8000 already in use**: set `API_PORT=8001` in `.env` and use that port.
 - **`/bin/sh^M: bad interpreter`**: the entrypoint got Windows line endings; the Dockerfile strips them, so rebuild with `docker compose build --no-cache api`.
 - **Changed `POSTGRES_PASSWORD` and now auth fails**: PostgreSQL only reads it when the volume is first created. Run `docker compose down -v` to start fresh.
+
+## Test commands (quick reference)
+
+Run every command from the `api` folder, in PowerShell (Windows).
+
+### 1. Start the test database
+
+The API tests need a real PostgreSQL. When `TEST_DATABASE_URL` is not set, they use the
+local test container `taskapi-testdb` (port 5433) if it is running, so after a reboot
+this one command is all the set-up:
+
+```powershell
+cd fbc23-week3-lerato\api
+docker start taskapi-testdb   # first time ever: see "Run the tests on your machine" above
+```
+
+### 2. Unit tests only (fakes, no database, under a second)
+
+```powershell
+.venv\Scripts\python -m pytest tests --ignore=tests/api -v
+```
+
+Expected: **48 passed**.
+
+One requirement at a time:
+
+```powershell
+.venv\Scripts\python -m pytest tests/test_pagination.py -v   # NR-1
+.venv\Scripts\python -m pytest tests/test_due_dates.py -v    # NR-2
+.venv\Scripts\python -m pytest tests/test_overdue.py -v      # NR-3
+.venv\Scripts\python -m pytest tests/test_summary.py -v      # NR-4
+```
+
+### 3. API tests only (real HTTP + real PostgreSQL)
+
+```powershell
+.venv\Scripts\python -m pytest tests/api -v
+```
+
+Expected: **23 passed**.
+
+One requirement at a time:
+
+```powershell
+.venv\Scripts\python -m pytest tests/api/test_pagination_api.py -v        # NR-1
+.venv\Scripts\python -m pytest tests/api/test_due_dates_api.py -v         # NR-2
+.venv\Scripts\python -m pytest tests/api/test_overdue_summary_api.py -v   # NR-3, NR-4
+```
+
+With no database (no `TEST_DATABASE_URL` and `taskapi-testdb` stopped), the API tests are
+**skipped**, not failed, and the coverage minimum then fails the full run.
+
+### 4. All the tests
+
+```powershell
+.venv\Scripts\python -m pytest tests -v
+```
+
+Expected: **71 passed** (48 unit + 23 API).
+
+### 5. Coverage
+
+All tests with the coverage table in the terminal (overall % on the `TOTAL` line):
+
+```powershell
+.venv\Scripts\python -m pytest tests --cov --cov-report=term-missing
+```
+
+Only the files below 100%, worst first (coverage per file):
+
+```powershell
+.venv\Scripts\python -m pytest tests --cov --cov-report=term-missing:skip-covered
+.venv\Scripts\python -m coverage report --sort=cover --skip-covered
+```
+
+The same report in the browser (red lines are not covered):
+
+```powershell
+.venv\Scripts\python -m pytest tests --cov --cov-report=html
+start htmlcov\index.html
+```
+
+Coverage needs the test database: without it the API tests are skipped and coverage
+falls below the 80% minimum, so the run fails.
+
+### 6. The build (runs all the tests and coverage inside Docker)
+
+From the `fbc23-week3-lerato` folder:
+
+```powershell
+docker build -t task-api ./api
+```
+# Before
+overdue=sum(1 for t in tasks if is_overdue(t, self.today)),
+# Break it: write the rule again and forget "not done"
+overdue=sum(1 for t in tasks if t.due_date is not None and t.due_date < self.today),
+
+	Summary	84	if is_overdue(t, self.today) → if t.due_date is not None and t.due_date < self.today	pytest tests/test_summary.py -v	test_overdue_count_agrees_with_the_overdue_list
+
+   	Overdue	29	due_date < today → <=	pytest tests/test_overdue.py -v	test_a_task_due_today_is_not_overdue
+
+      Due date (today)	126	due_date < self.today → <=	pytest tests/test_due_dates.py -v	test_create_task_due_today_is_accepted
+
+      Pagination (empty last page)	61	len(rows) <= limit → <	pytest tests/test_pagination.py -v	test_a_full_last_page_has_no_next_cursor
